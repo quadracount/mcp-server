@@ -40,7 +40,7 @@ export function createApp(cfg: Config) {
   app.use(express.json({ limit: "64kb" }));
 
   app.get("/health", (_req, res) => {
-    res.json({ status: "ok", llmMode: cfg.llmMode });
+    res.json({ status: "ok", llmMode: cfg.llmMode, llm: `${cfg.llmProvider}/${cfg.llmModel}` });
   });
 
   app.use(["/automation", "/mcp"], requireInternalKey(cfg.internalApiKey));

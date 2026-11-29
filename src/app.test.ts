@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
 import Anthropic from "@anthropic-ai/sdk";
+import Groq from "groq-sdk";
 import { startServer } from "./app";
 import type { Config } from "./config";
 
@@ -84,14 +85,61 @@ function claudeMessage(content: object[], stopReason: string) {
   };
 }
 
+// API de Groq falsa (formato chat completions): responde lo que diga la lista, en orden
+let groqScripted: object[] = [];
+const groqRequests: { url: string; body: { messages: { role: string; content?: unknown }[]; tool_choice?: string } }[] = [];
+const fakeGroq = createServer(async (req, res) => {
+  groqRequests.push({ url: req.url ?? "", body: JSON.parse(await readBody(req)) });
+  const next = groqScripted.shift() as { status?: number; body?: object } | undefined;
+  res.setHeader("Content-Type", "application/json");
+  if (!next) return void res.writeHead(500).end(JSON.stringify({ error: { message: "sin guion" } }));
+  // { status, body } simula una respuesta de error de Groq
+  if (next.status) return void res.writeHead(next.status).end(JSON.stringify(next.body));
+  res.end(JSON.stringify(next));
+});
+
+/** Una respuesta de Groq que llama a una tool (gpt-oss no hace llamadas en paralelo). */
+function groqToolCall(name: string, args: object) {
+  return {
+    id: `chatcmpl-${Math.random()}`,
+    object: "chat.completion",
+    created: 0,
+    model: "openai/gpt-oss-120b",
+    choices: [
+      {
+        index: 0,
+        finish_reason: "tool_calls",
+        message: {
+          role: "assistant",
+          content: null,
+          tool_calls: [
+            { id: `call_${Math.random()}`, type: "function", function: { name, arguments: JSON.stringify(args) } },
+          ],
+        },
+      },
+    ],
+    usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 },
+  };
+}
+
+const DEMO_EXTRACTION = {
+  description: "Mercadería y útiles de aseo",
+  totalPhrase: "45 lucas",
+  adjustments: [{ phrase: "Diego pone 5 lucas menos", userId: "u-diego" }],
+  participants: [],
+  equalSplitPhrase: "el resto en partes iguales",
+};
+
 let mcpServer: Server;
 let baseUrl: string;
 let claudeUrl: string;
+let groqUrl: string;
 const cfg: Config = {
   port: 0,
   bffInternalUrl: "",
   internalApiKey: KEY,
   llmMode: "fallback",
+  llmProvider: "anthropic",
   llmModel: "claude-opus-5-5",
   mcpUrl: "",
 };
@@ -99,6 +147,7 @@ const cfg: Config = {
 before(async () => {
   cfg.bffInternalUrl = await listen(fakeBff);
   claudeUrl = await listen(fakeClaude);
+  groqUrl = await listen(fakeGroq);
   mcpServer = await startServer(cfg);
   baseUrl = cfg.mcpUrl.replace(/\/mcp$/, "");
 });
@@ -107,6 +156,7 @@ after(() => {
   mcpServer.close();
   fakeBff.close();
   fakeClaude.close();
+  fakeGroq.close();
 });
 
 function parse(body: object, key = KEY) {
@@ -130,8 +180,10 @@ test("modo fallback: el texto de la demo da el borrador esperado", async () => {
   assert.ok(bffRequests.every((r) => r.requester === "u-martin" && r.key === KEY));
 });
 
-test("modo llm: Claude pide las tools MCP y el borrador sale de ellas", async () => {
+test("modo llm con Claude: pide las tools MCP y el borrador sale de ellas", async () => {
   cfg.llmMode = "llm";
+  cfg.llmProvider = "anthropic";
+  cfg.llmModel = "claude-opus-5-5";
   cfg.anthropic = new Anthropic({ apiKey: "test", baseURL: claudeUrl, maxRetries: 0 });
   claudeRequests.length = 0;
   scripted = [
@@ -177,7 +229,119 @@ test("modo llm: Claude pide las tools MCP y el borrador sale de ellas", async ()
 
 test("modo llm: si la API no responde, usa las reglas", async () => {
   cfg.llmMode = "llm";
+  cfg.llmProvider = "anthropic";
   cfg.anthropic = new Anthropic({ apiKey: "test", baseURL: "http://127.0.0.1:9", maxRetries: 0 });
+  const res = await parse(DEMO_REQUEST);
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), EXPECTED);
+});
+
+test("modo llm con Groq: usa las tools MCP y entrega con entregar_extraccion", async () => {
+  cfg.llmMode = "llm";
+  cfg.llmProvider = "groq";
+  cfg.llmModel = "openai/gpt-oss-120b";
+  cfg.groq = new Groq({ apiKey: "test", baseURL: groqUrl, maxRetries: 0 });
+  groqRequests.length = 0;
+  groqScripted = [
+    groqToolCall("lookup_group_members", { groupId: "g-depto" }),
+    groqToolCall("resolve_monetary_slang", { expression: "45 lucas" }),
+    groqToolCall("resolve_monetary_slang", { expression: "Diego pone 5 lucas menos" }),
+    groqToolCall("entregar_extraccion", DEMO_EXTRACTION),
+  ];
+
+  const res = await parse(DEMO_REQUEST);
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), EXPECTED);
+
+  assert.equal(groqRequests.length, 4);
+  assert.equal(groqRequests[0].url, "/openai/v1/chat/completions");
+  // Siempre debe llamar una tool, para que termine con entregar_extraccion y no con texto
+  assert.ok(groqRequests.every((r) => r.body.tool_choice === "required"));
+  const second = JSON.stringify(groqRequests[1].body.messages.at(-1));
+  assert.match(second, /u-diego/, "el resultado de lookup_group_members vuelve al modelo");
+  const third = JSON.stringify(groqRequests[2].body.messages.at(-1));
+  assert.match(third, /45000/);
+});
+
+test("modo llm con Groq: si la entrega no tiene la forma pedida, el modelo la corrige", async () => {
+  cfg.llmMode = "llm";
+  cfg.llmProvider = "groq";
+  cfg.groq = new Groq({ apiKey: "test", baseURL: groqUrl, maxRetries: 0 });
+  groqRequests.length = 0;
+  const { totalPhrase: _missing, ...incomplete } = DEMO_EXTRACTION;
+  groqScripted = [
+    groqToolCall("entregar_extraccion", incomplete),
+    groqToolCall("entregar_extraccion", DEMO_EXTRACTION),
+  ];
+
+  const res = await parse(DEMO_REQUEST);
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), EXPECTED);
+  assert.equal(groqRequests.length, 2);
+  const feedback = JSON.stringify(groqRequests[1].body.messages.at(-1));
+  assert.match(feedback, /no tiene la forma pedida/, "el modelo recibe el error de validación");
+});
+
+test("modo llm con Groq: si el modelo escribe mal una tool (tool_use_failed), repite la vuelta", async () => {
+  cfg.llmMode = "llm";
+  cfg.llmProvider = "groq";
+  cfg.groq = new Groq({ apiKey: "test", baseURL: groqUrl, maxRetries: 0 });
+  groqRequests.length = 0;
+  groqScripted = [
+    {
+      status: 400,
+      body: {
+        error: {
+          message: "attempted to call tool 'resolve_monetary_sl...' which was not in request.tools",
+          type: "invalid_request_error",
+          code: "tool_use_failed",
+        },
+      },
+    },
+    groqToolCall("entregar_extraccion", DEMO_EXTRACTION),
+  ];
+
+  const res = await parse(DEMO_REQUEST);
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), EXPECTED);
+  assert.equal(groqRequests.length, 2, "se repitió la vuelta en vez de caer a las reglas");
+});
+
+test("modo llm con Groq: si entrega el resultado como texto y cumple el esquema, se acepta", async () => {
+  cfg.llmMode = "llm";
+  cfg.llmProvider = "groq";
+  cfg.groq = new Groq({ apiKey: "test", baseURL: groqUrl, maxRetries: 0 });
+  groqRequests.length = 0;
+  // Lo que respondió Groq real con el texto de la demo
+  groqScripted = [
+    {
+      status: 400,
+      body: {
+        error: {
+          message: "Tool choice is required, but model did not call a tool",
+          type: "invalid_request_error",
+          code: "tool_use_failed",
+          failed_generation: JSON.stringify(DEMO_EXTRACTION, null, 2),
+        },
+      },
+    },
+  ];
+
+  const res = await parse(DEMO_REQUEST);
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), EXPECTED);
+  assert.equal(groqRequests.length, 1);
+});
+
+test("modo llm con Groq: el primer mensaje ya trae los miembros del grupo", () => {
+  const first = JSON.stringify(groqRequests[0].body.messages[1]);
+  assert.match(first, /Diego \(u-diego\)/);
+});
+
+test("modo llm con Groq: si la API no responde, usa las reglas", async () => {
+  cfg.llmMode = "llm";
+  cfg.llmProvider = "groq";
+  cfg.groq = new Groq({ apiKey: "test", baseURL: "http://127.0.0.1:9", maxRetries: 0 });
   const res = await parse(DEMO_REQUEST);
   assert.equal(res.status, 200);
   assert.deepEqual(await res.json(), EXPECTED);

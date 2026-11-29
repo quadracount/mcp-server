@@ -18,21 +18,26 @@ const WORD_NUMBERS: Record<string, number> = {
 
 const UNIT_SCALE: Record<string, number> = {
   luca: 1000, lucas: 1000, mil: 1000, k: 1000,
-  palo: 1_000_000, palos: 1_000_000,
+  palo: 1_000_000, palos: 1_000_000, millon: 1_000_000, millones: 1_000_000,
   peso: 1, pesos: 1,
 };
 
-const UNITS = "lucas|luca|mil|k|palos|palo|pesos|peso";
+// Las unidades largas van primero ("millones" antes que "mil"). El texto ya viene
+// sin tildes (normalize), así que "millón" llega como "millon".
+const UNITS = "millones|millon|lucas|luca|mil|k|palos|palo|pesos|peso";
+const AND_HALF = "(\\s+y\\s+medi[oa])?";
 const DIGITS = new RegExp(
-  `(\\$\\s?)?(\\d{1,3}(?:\\.\\d{3})+|\\d+(?:,\\d+)?)\\s*(${UNITS})?\\b(\\s+y\\s+media)?`,
+  `(\\$\\s?)?(\\d{1,3}(?:\\.\\d{3})+|\\d+(?:,\\d+)?)\\s*(${UNITS})?\\b${AND_HALF}`,
   "g",
 );
 const WORDS = new RegExp(
-  `\\b(${Object.keys(WORD_NUMBERS).join("|")})\\s+(${UNITS})\\b(\\s+y\\s+media)?`,
+  `\\b(${Object.keys(WORD_NUMBERS).join("|")})\\s+(${UNITS})\\b${AND_HALF}`,
   "g",
 );
-const HALF_LUCA = /\bmedia\s+luca\b/g;
-const LUCA_AND_HALF = /(?<!\b(?:un|una|uno)\s+)\bluca\s+y\s+media\b/g;
+// "media luca", "medio palo", "medio millón"
+const HALF_UNIT = /\bmedi[oa]\s+(luca|palo|millon)\b/g;
+// "luca y media", "palo y medio" (sin número delante; "una luca y media" ya lo toma WORDS)
+const UNIT_AND_HALF = /(?<!\b(?:un|una|uno)\s+)\b(luca|palo|millon)\s+y\s+medi[oa]\b/g;
 
 interface Candidate {
   amount: number;
@@ -72,8 +77,8 @@ export function resolveMonetarySlang(expression: string): SlangResult {
   const candidates: Candidate[] = [
     ...[...text.matchAll(DIGITS)].map(fromDigits),
     ...[...text.matchAll(WORDS)].map(fromWords),
-    ...[...text.matchAll(HALF_LUCA)].map((m) => ({ amount: 500, matched: m[0] })),
-    ...[...text.matchAll(LUCA_AND_HALF)].map((m) => ({ amount: 1500, matched: m[0] })),
+    ...[...text.matchAll(HALF_UNIT)].map((m) => ({ amount: UNIT_SCALE[m[1]] / 2, matched: m[0] })),
+    ...[...text.matchAll(UNIT_AND_HALF)].map((m) => ({ amount: UNIT_SCALE[m[1]] * 1.5, matched: m[0] })),
   ];
 
   if (candidates.length === 0) {

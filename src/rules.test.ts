@@ -27,6 +27,17 @@ test("el total no se confunde con el ajuste aunque venga después", () => {
   assert.deepEqual(extraction.adjustments, [{ phrase: "Sofía paga 2 lucas menos", userId: "u-sofia" }]);
 });
 
+test("monto con punto de miles y sin signo", () => {
+  const extraction = extractWithRules("Uber al aeropuerto 12.000 entre todos", members);
+  assert.equal(extraction.totalPhrase, "12.000");
+});
+
+test("montos en palos y millones", () => {
+  assert.equal(extractWithRules("Arriendo 2 palos entre todos", members).totalPhrase, "2 palos");
+  assert.equal(extractWithRules("Arriendo 2 millones entre todos", members).totalPhrase, "2 millones");
+  assert.equal(extractWithRules("Notebook por un millón y medio", members).totalPhrase, "un millón y medio");
+});
+
 test("sin monto", () => {
   assert.throws(() => extractWithRules("compré pan", members), /monto total/);
 });

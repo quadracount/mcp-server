@@ -10,7 +10,11 @@ interface Found {
 const TOTAL_PATTERNS = [
   /\b(?:\d[\d.,]*|una|un)\s*lucas?(?:\s+y\s+media)?\b/giu,
   /\b\d[\d.,]*\s*(?:mil|k)\b/giu,
+  // "2 palos", "un millón", "2 millones y medio", "medio palo"
+  /\b(?:\d[\d.,]*|una?|dos|tres|medio)\s*(?:palos?|mill[oó]n(?:es)?)(?:\s+y\s+medio)?\b/giu,
   /\$\s?\d[\d.]*/gu,
+  // "12.000" sin signo: punto de miles
+  /\b\d{1,3}(?:\.\d{3})+\b/gu,
   /\b\d{4,}\b/gu,
 ];
 

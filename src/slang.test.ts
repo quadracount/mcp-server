@@ -21,6 +21,21 @@ test("lucas, mil y pesos", () => {
   assert.deepEqual(amount("un palo"), { amount: 1_000_000, direction: null });
 });
 
+test("palos y millones", () => {
+  assert.deepEqual(amount("2 palos"), { amount: 2_000_000, direction: null });
+  assert.deepEqual(amount("dos palos"), { amount: 2_000_000, direction: null });
+  // Antes "millones" no era una unidad y "2 millones" daba $2.000
+  assert.deepEqual(amount("2 millones"), { amount: 2_000_000, direction: null });
+  assert.deepEqual(amount("un millón"), { amount: 1_000_000, direction: null });
+  assert.deepEqual(amount("1,5 millones"), { amount: 1_500_000, direction: null });
+  assert.deepEqual(amount("2 millones y medio"), { amount: 2_500_000, direction: null });
+  assert.deepEqual(amount("medio palo"), { amount: 500_000, direction: null });
+  assert.deepEqual(amount("medio millón"), { amount: 500_000, direction: null });
+  assert.deepEqual(amount("un palo y medio"), { amount: 1_500_000, direction: null });
+  assert.deepEqual(amount("palo y medio"), { amount: 1_500_000, direction: null });
+  assert.deepEqual(amount("$2.000.000"), { amount: 2_000_000, direction: null });
+});
+
 test("ajustes con más o menos", () => {
   assert.deepEqual(amount("Diego pone 5 lucas menos"), { amount: 5000, direction: "menos" });
   assert.deepEqual(amount("Camila paga 2 lucas más"), { amount: 2000, direction: "mas" });
